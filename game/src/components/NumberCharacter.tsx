@@ -287,10 +287,21 @@ const PARADE_X: number[] = (() => {
 })();
 const PARADE_W = PARADE.reduce((s, n) => s + slotWidth(n) + SLOT_GAP, 0);
 
-function Parade({ visW }: { visW: number }) {
+const MARCH_SECONDS = 9; // one full crossing of the screen on narrow windows
+
+function Parade({ visW, fitsAll }: { visW: number; fitsAll: boolean }) {
   const group = useRef<THREE.Group>(null);
   useFrame(({ clock }) => {
-    if (group.current) group.current.position.x = -visW / 2 + (visW - PARADE_W) / 2 + clock.getElapsedTime() * 0.3; // slow drift to the right
+    if (!group.current) return;
+    const t = clock.getElapsedTime();
+    if (fitsAll) {
+      // wide screen: the whole line is visible, so just drift gently
+      group.current.position.x = -visW / 2 + (visW - PARADE_W) / 2 + t * 0.3;
+    } else {
+      // narrow screen: keep the blocks big and march the whole line across, the 1 leading the way, then loop
+      const span = PARADE_W + visW;
+      group.current.position.x = -visW / 2 - PARADE_W + ((t / MARCH_SECONDS) * span) % span;
+    }
   });
   return (
     <group ref={group}>
@@ -309,8 +320,13 @@ function Parade({ visW }: { visW: number }) {
  */
 export function MarchingNumbers({ width, height, feetY }: { width: number; height: number; feetY: number }) {
   const aspect = width / height;
-  const visW = PARADE_W * 1.12; // the whole line fits on screen
-  const view = Math.max((PARADE_ROWS + 2.0) * 1.05, visW / aspect); // world height shown
+  // The 10 is about 7 units tall from feet to hat, and the feet sit 3 units under the canvas middle,
+  // so the view must reach at least 4.5 units above the middle or its head is cut off.
+  const baseView = PARADE_ROWS + 4.6;
+  const fitW = PARADE_W * 1.12;
+  const fitsAll = baseView * aspect >= fitW; // very wide screens can show every number at once
+  const view = baseView; // blocks are always as big as the canvas height allows
+  const visW = fitsAll ? fitW : view * aspect;
   const z = view / (2 * Math.tan((FOV * Math.PI) / 360));
   const feetWorld = PARADE_ROWS / 2 + 0.55;
   const top = feetY - (height / 2 + (feetWorld * height) / view);
@@ -320,7 +336,7 @@ export function MarchingNumbers({ width, height, feetY }: { width: number; heigh
         <ambientLight intensity={1.1} />
         <directionalLight position={[3, 5, 6]} intensity={1.7} />
         <directionalLight position={[-4, 2, 3]} intensity={0.6} color="#ffd9a0" />
-        <Parade visW={visW} />
+        <Parade visW={visW} fitsAll={fitsAll} />
       </Canvas>
     </View>
   );
