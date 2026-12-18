@@ -38,7 +38,8 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "narration": "node --experimental-strip-types scripts/gen-narration-md.mjs"
+    "narration": "node --experimental-strip-types scripts/gen-narration-md.mjs",
+    "lint": "expo lint"
   },
   "private": true
 }

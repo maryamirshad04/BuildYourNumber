@@ -162,7 +162,22 @@ function Props({ n, cx, top }: { n: number; cx: number; top: number }) {
   }
 }
 
-function Character({ n, happy }: { n: number; happy: boolean }) {
+/** Rows/cols of the largest of these numbers. Pass the result as `frame` to every character in one scene
+ *  so they share one scale and stand on the same ground line (a 1 beside a 4 really is smaller). */
+export type Frame = { rows: number; cols: number };
+export function frameOf(...ns: number[]): Frame {
+  let rows = 1, cols = 1;
+  for (const n of ns) { const l = layout(n); rows = Math.max(rows, l.rows); cols = Math.max(cols, l.cols); }
+  return { rows, cols };
+}
+
+const SPIN_SECONDS = 1.6;
+
+function Character({
+  n, happy, frameRows, spin, walk = false, phase = 0,
+}: { n: number; happy: boolean; frameRows: number; spin: number; walk?: boolean; phase?: number }) {
+  const spinSeen = useRef(0);
+  const spinT0 = useRef(-1);
   const root = useRef<THREE.Group>(null);
   const wave = useRef<THREE.Group>(null);
   const { cols, rows, cubes } = layout(n);
@@ -172,18 +187,43 @@ function Character({ n, happy }: { n: number; happy: boolean }) {
   const top = rows - 1;
   const eyeDx = cols === 1 ? 0.27 : 0.42 + 0.14 * (cols - 1);
 
+  // centred in its own frame, then lowered so feet sit on the frame's ground line
+  const baseY = -(rows - 1) / 2 - 0.25 - (frameRows - rows) / 2;
+
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
     if (root.current) {
-      root.current.position.y = Math.abs(Math.sin(t * (happy ? 6 : 2))) * (happy ? 0.45 : 0.07);
-      root.current.rotation.y = Math.sin(t * 0.9) * 0.18;
-      root.current.rotation.z = Math.sin(t * (happy ? 6 : 1.4)) * (happy ? 0.07 : 0.02);
+      // a new `spin` value starts one celebration spin: two full turns with a hop
+      if (spin !== spinSeen.current) { spinSeen.current = spin; if (spin > 0) spinT0.current = t; }
+      let spinAngle = 0;
+      let hop = 0;
+      if (spinT0.current >= 0) {
+        const p = (t - spinT0.current) / SPIN_SECONDS;
+        if (p >= 1) spinT0.current = -1;
+        else {
+          const eased = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; // ease in-out
+          spinAngle = eased * Math.PI * 4;
+          hop = Math.sin(p * Math.PI) * 0.6;
+        }
+      }
+      if (walk) {
+        // marching: a quick step-hop with a side-to-side waddle, each number out of step with its neighbours
+        const w = t * 7 + phase;
+        root.current.position.y = baseY + Math.abs(Math.sin(w)) * 0.2;
+        root.current.rotation.y = 0.35; // turned a little toward the way they are walking
+        root.current.rotation.z = Math.sin(w) * 0.1;
+      } else {
+        // bounce ON TOP of the centred position (setting y alone used to wipe the centring, lifting tall stacks)
+        root.current.position.y = baseY + hop + Math.abs(Math.sin(t * (happy ? 6 : 2))) * (happy ? 0.45 : 0.07);
+        root.current.rotation.y = Math.sin(t * 0.9) * 0.18 + spinAngle;
+        root.current.rotation.z = Math.sin(t * (happy ? 6 : 1.4)) * (happy ? 0.07 : 0.02);
+      }
     }
-    if (wave.current) wave.current.rotation.z = Math.sin(t * (happy ? 9 : 4)) * 0.4;
+    if (wave.current) wave.current.rotation.z = Math.sin(t * (walk ? 7 : happy ? 9 : 4) + phase) * 0.4;
   });
 
   return (
-    <group ref={root} position={[-cx, -(rows - 1) / 2 - 0.25, 0]}>
+    <group ref={root} position={[-cx, baseY, 0]}>
       {cubes.map(([x, y], i) => (
         <RoundedBox key={i} args={[0.96, 0.96, 0.96]} radius={0.12} smoothness={4} position={[x, y, 0]}>
           <meshStandardMaterial color={cubeColor(n, y)} roughness={0.45} />
@@ -232,18 +272,77 @@ function Character({ n, happy }: { n: number; happy: boolean }) {
   );
 }
 
-export function NumberCharacter({
-  n, size = 220, happy = false,
-}: { n: number; size?: number; happy?: boolean }) {
-  const { rows, cols } = layout(n);
-  const z = Math.max(rows * 1.3, cols * 1.9) + 5.2;
+const FOV = 45;
+
+// ---- parade of all ten numbers, used by the loading screen ----
+const PARADE = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]; // the 1 leads
+const PARADE_ROWS = 5; // tallest is the 10 (five rows), so every number shares that frame and stands on one line
+const SLOT_GAP = 0.35;
+const slotWidth = (n: number) => layout(n).cols + 1.3; // body plus arms
+const PARADE_X: number[] = (() => {
+  const xs: number[] = [];
+  let cursor = 0;
+  for (const n of PARADE) { const w = slotWidth(n); xs.push(cursor + w / 2); cursor += w + SLOT_GAP; }
+  return xs;
+})();
+const PARADE_W = PARADE.reduce((s, n) => s + slotWidth(n) + SLOT_GAP, 0);
+
+function Parade({ visW }: { visW: number }) {
+  const group = useRef<THREE.Group>(null);
+  useFrame(({ clock }) => {
+    if (group.current) group.current.position.x = -visW / 2 + (visW - PARADE_W) / 2 + clock.getElapsedTime() * 0.3; // slow drift to the right
+  });
   return (
-    <View style={{ width: size, height: size }}>
-      <Canvas camera={{ position: [0, 0.2, z], fov: 45 }}>
+    <group ref={group}>
+      {PARADE.map((n, i) => (
+        <group key={n} position={[PARADE_X[i], 0, 0]}>
+          <Character n={n} happy={false} frameRows={PARADE_ROWS} spin={0} walk phase={i * 0.9} />
+        </group>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * All ten real number characters marching side by side in ONE canvas (one WebGL context, not ten).
+ * `width` x `height` is the canvas; `feetY` is where, measured from the top of the parent, their feet should stand.
+ */
+export function MarchingNumbers({ width, height, feetY }: { width: number; height: number; feetY: number }) {
+  const aspect = width / height;
+  const visW = PARADE_W * 1.12; // the whole line fits on screen
+  const view = Math.max((PARADE_ROWS + 2.0) * 1.05, visW / aspect); // world height shown
+  const z = view / (2 * Math.tan((FOV * Math.PI) / 360));
+  const feetWorld = PARADE_ROWS / 2 + 0.55;
+  const top = feetY - (height / 2 + (feetWorld * height) / view);
+  return (
+    <View pointerEvents="none" style={{ position: 'absolute', left: 0, top, width, height }}>
+      <Canvas camera={{ position: [0, 0, z], fov: FOV }} resize={{ offsetSize: true, scroll: false }}>
         <ambientLight intensity={1.1} />
         <directionalLight position={[3, 5, 6]} intensity={1.7} />
         <directionalLight position={[-4, 2, 3]} intensity={0.6} color="#ffd9a0" />
-        <Character n={n} happy={happy} />
+        <Parade visW={visW} />
+      </Canvas>
+    </View>
+  );
+}
+
+export function NumberCharacter({
+  n, size = 220, happy = false, frame, spin = 0,
+}: { n: number; size?: number; happy?: boolean; frame?: Frame; spin?: number }) {
+  const own = layout(n);
+  const R = Math.max(frame?.rows ?? 0, own.rows);
+  const C = Math.max(frame?.cols ?? 0, own.cols);
+  // world units that must fit in the square canvas: character height + hat + bounce, or its width with arms
+  const view = Math.max(R + 2.0, C + 1.8) * 1.05;
+  const z = view / (2 * Math.tan((FOV * Math.PI) / 360));
+  return (
+    <View style={{ width: size, height: size }}>
+      {/* offsetSize: measure the real layout size, so a parent's pop/scale animation at mount time can't shrink the canvas */}
+      <Canvas camera={{ position: [0, 0, z], fov: FOV }} resize={{ offsetSize: true, scroll: false }}>
+        <ambientLight intensity={1.1} />
+        <directionalLight position={[3, 5, 6]} intensity={1.7} />
+        <directionalLight position={[-4, 2, 3]} intensity={0.6} color="#ffd9a0" />
+        <Character n={n} happy={happy} frameRows={R} spin={spin} />
       </Canvas>
     </View>
   );

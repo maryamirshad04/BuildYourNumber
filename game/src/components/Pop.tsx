@@ -6,7 +6,7 @@ export function Pop({ children, trigger, style }: { children: React.ReactNode; t
   const scale = useRef(new Animated.Value(0.2)).current;
   useEffect(() => {
     scale.setValue(0.2);
-    Animated.spring(scale, { toValue: 1, friction: 4, tension: 90, useNativeDriver: true }).start();
+    Animated.spring(scale, { toValue: 1, friction: 6, tension: 140, useNativeDriver: true }).start(); // settles in about half a second
   }, [trigger, scale]);
   return <Animated.View style={[{ transform: [{ scale }] }, style]}>{children}</Animated.View>;
 }
