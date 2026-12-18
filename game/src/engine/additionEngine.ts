@@ -46,6 +46,37 @@ export function buildChoices(correct: number, rng: () => number = Math.random): 
   return [...choices].sort(() => rng() - 0.5);
 }
 
+/** Step 2 of level N: "1 + ? = N". */
+export function addOneChallenge(target: number): AdditionChallenge {
+  return challengeFor(1, target); // start is always 1, so the answer is target - 1
+}
+
+/** Other ways to make `target`, i.e. the stored pairs that are not just 1 + (target - 1). */
+export function otherWays(target: number): [number, number][] {
+  return (COMBINATIONS[target] ?? []).filter(([a, b]) => a !== 1 && b !== 1);
+}
+
+/** Step 3: the child fills two slots. Any two tiles that add up to the target count. */
+export function isComboCorrect(target: number, a: number, b: number): boolean {
+  return a >= MIN_NUMBER && b >= MIN_NUMBER && a + b === target;
+}
+
+/**
+ * Three reusable tiles for the two-slot step: both numbers of `pair` plus decoys.
+ * A decoy never forms a valid sum with any tile (or itself), so the only way to win is the real pair.
+ */
+export function comboChoices(target: number, pair: [number, number], rng: () => number = Math.random): number[] {
+  const tiles = [...new Set(pair)];
+  const pool = Array.from({ length: MAX_NUMBER }, (_, i) => i + 1).filter((d) => !tiles.includes(d));
+  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  for (const d of pool) {
+    if (tiles.length >= 3) break;
+    const ok = d * 2 !== target && tiles.every((t) => t + d !== target);
+    if (ok) tiles.push(d);
+  }
+  return tiles.sort(() => rng() - 0.5);
+}
+
 /** Sandbox: any two numbers whose sum stays within 10. */
 export function canCombine(a: number, b: number): boolean {
   return a >= MIN_NUMBER && b >= MIN_NUMBER && a + b <= MAX_NUMBER;

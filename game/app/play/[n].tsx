@@ -1,15 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Text, View, StyleSheet, useWindowDimensions } from 'react-native';
+import { Animated, Easing, Pressable, Text, View, StyleSheet, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { NumberCharacter } from '../../src/components/NumberCharacter';
+import { NumberCharacter, frameOf } from '../../src/components/NumberCharacter';
 import { BigButton } from '../../src/components/BigButton';
 import { Pop } from '../../src/components/Pop';
-import { buildChoices, basicChallenge, isCorrect, MAX_NUMBER } from '../../src/engine/additionEngine';
+import { DragChoice } from '../../src/components/DragChoice';
+import { HelpButton } from '../../src/components/HelpButton';
+import { merge, tada } from '../../src/services/sfx';
+import {
+  addOneChallenge, buildChoices, comboChoices, isComboCorrect, isCorrect, otherWays, MAX_NUMBER,
+} from '../../src/engine/additionEngine';
 import { useProgress } from '../../src/hooks/useProgress';
+import { useVoiceAnswer } from '../../src/hooks/useVoiceAnswer';
 import { narrate, stopNarration, textFor } from '../../src/services/narrator';
 import { COLORS, NUMBER_COLORS } from '../../src/theme';
 
-type Phase = 'count' | 'add' | 'merge' | 'done';
+// Level N has up to three steps:
+//   count   - "how many blocks?"
+//   add     - 1 + ? = N          (N >= 2)
+//   combo   - ? + ? = N, two empty slots: "how else can we make N?"   (N >= 4)
+//   merge   - the two parts slide together, then the finished number shows big and centred
+// 'result' is the finished number between add and combo; 'done' is the end of the level.
+type Phase = 'count' | 'add' | 'combo' | 'merge' | 'result' | 'done';
+type Slots = (number | null)[];
+
+const GAP = 12; // between a block slot and the "+"
+const OP_W = 44;
 
 export default function Play() {
   const router = useRouter();
@@ -21,18 +37,39 @@ export default function Play() {
   const [phase, setPhase] = useState<Phase>('count');
   const [subtitle, setSubtitle] = useState('');
   const [happy, setHappy] = useState(false);
-  const [lastKey, setLastKey] = useState(`hello_${n}`);
+  const [lastKey, setLastKey] = useState('hello');
+  const [slots, setSlots] = useState<Slots>([null, null]);
+  const [hover, setHover] = useState(-1);
+  const [stage, setStage] = useState({ w: width, h: height * 0.4 }); // real space left for the blocks
 
-  const challenge = useMemo(() => (n < MAX_NUMBER ? basicChallenge(n) : null), [n]);
+  const challenge = useMemo(() => (n >= 2 ? addOneChallenge(n) : null), [n]);
+  const pair = useMemo(() => {
+    const ways = otherWays(n);
+    return ways.length ? ways[Math.floor(Math.random() * ways.length)] : null;
+  }, [n]);
   const countChoices = useMemo(() => buildChoices(n), [n]);
   const addChoices = useMemo(() => (challenge ? buildChoices(challenge.answer) : []), [challenge]);
+  const comboTiles = useMemo(() => (pair ? comboChoices(n, pair) : []), [n, pair]);
 
-  const bigSize = Math.max(200, Math.min(width * 0.85, height * 0.4, 420));
-  const pairSize = Math.max(140, Math.min(width * 0.44, height * 0.3, 300));
+  // One scale for every block on this screen, so a 1 beside a 4 really is smaller and feet line up.
+  const frame = useMemo(() => frameOf(n), [n]);
 
-  const leftX = useRef(new Animated.Value(0)).current;
-  const rightX = useRef(new Animated.Value(0)).current;
+  // ---- sizes come from the space that is actually free, not from the window ----
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  // never larger than the free space (a minimum size would push blocks under the caption or the buttons)
+  const bigSize = clamp(Math.min(stage.h, stage.w * 0.92), 60, 640);
+  const slotSize = clamp(Math.min(stage.h, (stage.w - OP_W - GAP * 2) / 2), 60, 520);
+  // equation text scales smoothly with the window height (about 8%), no breakpoints
+  const eqFont = clamp(height * 0.08, 28, 72);
+  const small = { paddingHorizontal: 16 } as const; // the 🔊 🎤 Back row: tighter than the answer tiles
+  // controls and caption shrink smoothly on small windows (full size from about 640 px tall), so blocks keep room
+  const ui = clamp(Math.min(height / 640, width / 520), 0.42, 1);
+  const qBox = Math.round(eqFont * 1.27);
+
+  const slide = useRef(new Animated.Value(0)).current; // 0 apart, 1 together
   const wipe = useRef(new Animated.Value(1)).current; // 1 = screen covered, 0 = revealed
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const later = (fn: () => void, ms: number) => { timers.current.push(setTimeout(fn, ms)); };
 
   const say = (key: string) => {
     setLastKey(key);
@@ -42,8 +79,9 @@ export default function Play() {
 
   useEffect(() => {
     Animated.timing(wipe, { toValue: 0, duration: 650, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-    say(`hello_${n}`);
-    return () => stopNarration();
+    say('hello');
+    const pending = timers.current;
+    return () => { stopNarration(); pending.forEach(clearTimeout); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -58,33 +96,109 @@ export default function Play() {
     }));
   };
 
+  /** Both parts hop, slide together, then `after` shows the finished number. */
+  const mergeThen = (a: number, b: number, after: () => void) => {
+    setSlots([a, b]);
+    setPhase('merge');
+    setHappy(true);
+    slide.setValue(0);
+    later(() => {
+      merge(); // whoosh while the two parts slide together
+      Animated.timing(slide, { toValue: 1, duration: 550, easing: Easing.in(Easing.back(1.2)), useNativeDriver: true })
+        .start(({ finished }) => { if (finished) { slide.setValue(0); tada(); after(); } }); // ta-da on the new number
+    }, 900);
+  };
+
+  // ---------- step 1: count ----------
   const onCount = (given: number) => {
     if (given !== n) return say('count_try');
     setHappy(true);
-    if (challenge) {
-      say(`count_right_${n}`);
+    say(`count_right_${n}`);
+    if (!challenge) return finishLevel(); // level 1 is just counting
+    later(() => {
+      setHappy(false);
+      setSlots([1, null]);
       setPhase('add');
-      setTimeout(() => setHappy(false), 1500);
-    } else {
-      say('count_right_10');
-      finishLevel();
-    }
+    }, 1800);
   };
 
+  // ---------- step 2: 1 + ? = N ----------
   const onAdd = (given: number) => {
-    if (!challenge) return;
+    if (!challenge || phase !== 'add') return;
     if (!isCorrect(challenge, given)) return say(`add_try_${n}`);
     say(`add_right_${n}`);
-    setPhase('merge');
-    setHappy(true);
-    const slide = pairSize * 0.55;
-    // both characters hop for a moment, then slide together and become the new number
-    setTimeout(() => {
-      Animated.parallel([
-        Animated.timing(leftX, { toValue: slide, duration: 500, easing: Easing.in(Easing.back(1.2)), useNativeDriver: true }),
-        Animated.timing(rightX, { toValue: -slide, duration: 500, easing: Easing.in(Easing.back(1.2)), useNativeDriver: true }),
-      ]).start(() => { leftX.setValue(0); rightX.setValue(0); finishLevel(); });
-    }, 900);
+    mergeThen(1, given, () => {
+      setHappy(true);
+      if (!pair) return finishLevel();
+      setPhase('result');
+      later(() => {
+        setHappy(false);
+        setSlots([null, null]);
+        setPhase('combo');
+        say(`combo_intro_${n}`);
+      }, 2200);
+    });
+  };
+
+  // ---------- step 3: ? + ? = N ----------
+  const fillSlot = (value: number, index?: number) => {
+    if (phase !== 'combo') return;
+    const next = [...slots];
+    const i = index ?? next.indexOf(null);
+    if (i < 0) return;
+    next[i] = value;
+    setSlots(next);
+    if (next.every((v) => v !== null)) {
+      const [a, b] = next as number[];
+      if (isComboCorrect(n, a, b)) {
+        say(`combo_right_${n}`);
+        mergeThen(a, b, finishLevel);
+      } else {
+        say('combo_try');
+        later(() => setSlots([null, null]), 1100);
+      }
+    }
+  };
+  const clearSlot = (i: number) => {
+    if (phase !== 'combo') return;
+    setSlots((s) => s.map((v, k) => (k === i ? null : v)));
+  };
+
+  // ---------- dragging a tile onto a slot ----------
+  const slotRefs = useRef<(React.ComponentRef<typeof View> | null)[]>([null, null]);
+  const zones = useRef<({ x: number; y: number; w: number; h: number } | null)[]>([null, null]);
+  const measureZones = () => slotRefs.current.forEach((r, i) => r?.measureInWindow((x, y, w, h) => { zones.current[i] = { x, y, w, h }; }));
+  const zoneAt = (x: number, y: number) => {
+    const pad = 28; // forgiving for small fingers
+    // in the add step only the empty right-hand slot is a target
+    const candidates = phase === 'add' ? [1] : [0, 1];
+    return candidates.find((i) => {
+      const z = zones.current[i];
+      return !!z && x >= z.x - pad && x <= z.x + z.w + pad && y >= z.y - pad && y <= z.y + z.h + pad;
+    }) ?? -1;
+  };
+  const onTileRelease = (c: number) => (x: number, y: number, moved: boolean) => {
+    setHover(-1);
+    if (phase === 'add') { if (!moved || zoneAt(x, y) >= 0) onAdd(c); return; }
+    if (!moved) return fillSlot(c); // a tap fills the next empty slot
+    const i = zoneAt(x, y);
+    if (i >= 0) fillSlot(c, i);
+  };
+
+  // ---------- say the answer ----------
+  const voice = useVoiceAnswer(
+    (spoken) => {
+      if (phase === 'count') onCount(spoken);
+      else if (phase === 'add') onAdd(spoken);
+      else if (phase === 'combo') fillSlot(spoken);
+    },
+    () => say('voice_retry'),
+  );
+  const canTalk = voice.supported && (phase === 'count' || phase === 'add' || phase === 'combo');
+  const onMic = () => {
+    if (voice.listening) return voice.stop();
+    stopNarration(); // so the mic does not hear the narrator
+    voice.start();
   };
 
   const goTo = (path: string) => {
@@ -93,53 +207,108 @@ export default function Play() {
       .start(() => router.replace(path as never));
   };
 
-  const target = challenge?.target ?? n;
+  // ---------- equation across the top ----------
+  // add step: "1 + ? = N"; other-ways step: "? + ? = N". Both read straight from the two slots.
+  const showEq = phase !== 'count' && n > 1; // level 1 is only counting
+  const eqA = phase === 'add' ? 1 : slots[0];
+  const eqB = slots[1];
+  const finished = phase === 'result' || phase === 'done';
+
   const wipeScale = wipe.interpolate({ inputRange: [0, 1], outputRange: [0.001, 6] });
   const wipeColor = NUMBER_COLORS[n] === '#F5F5F5' ? '#FFC107' : NUMBER_COLORS[n];
+  const shift = (slotSize + OP_W) / 2;
+  const leftX = slide.interpolate({ inputRange: [0, 1], outputRange: [0, shift] });
+  const rightX = slide.interpolate({ inputRange: [0, 1], outputRange: [0, -shift] });
+  const opFade = slide.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+
+  const renderSlot = (i: 0 | 1) => {
+    const v = slots[i];
+    const canClear = phase === 'combo' && v !== null;
+    if (v === null) {
+      return (
+        <View
+          ref={(r) => { slotRefs.current[i] = r; }}
+          collapsable={false}
+          onLayout={measureZones}
+          style={[styles.ghost, hover === i && styles.ghostHover, { width: slotSize * 0.62, height: slotSize * 0.62 }]}
+        >
+          <Text style={styles.ghostText}>drop{'\n'}here</Text>
+        </View>
+      );
+    }
+    return (
+      <Pressable disabled={!canClear} onPress={() => clearSlot(i)} accessibilityLabel={`${v}, tap to remove`}>
+        <Pop trigger={`${i}-${v}`}><NumberCharacter n={v} size={slotSize} happy={happy} frame={frame} /></Pop>
+      </Pressable>
+    );
+  };
+
+  const tiles =
+    phase === 'count' ? countChoices : phase === 'add' ? addChoices : phase === 'combo' ? comboTiles : [];
 
   return (
     <View style={styles.wrap}>
+      <HelpButton
+        title="How to play"
+        lines={[
+          'First, count the blocks and pick the right number.',
+          'Next, find the block that makes the number with the one block. Drag it into the box, or just tap it.',
+          'Later, find two blocks that add up to the number. Tap or drag them into the two boxes.',
+          'Stuck? Press the speaker to hear it again, or the microphone to say your answer.',
+        ]}
+      />
       {/* equation in big friendly numerals */}
-      <View style={styles.eqRow}>
-        {phase !== 'count' && (
-          <>
-            <Text style={styles.eq}>{n}</Text>
-            <Text style={styles.eq}>+</Text>
-            {phase === 'add' ? <View style={styles.qSlot}><Text style={styles.q}>?</Text></View> : <Text style={styles.eq}>{challenge?.answer}</Text>}
-            <Text style={styles.eq}>=</Text>
-            {phase === 'done'
-              ? <Pop trigger="eq"><Text style={[styles.eq, styles.eqAnswer]}>{target}</Text></Pop>
-              : <View style={styles.qSlot}><Text style={styles.q}>?</Text></View>}
-          </>
-        )}
+      {showEq && (
+        <View style={[styles.eqRow, { minHeight: qBox }]}>
+          {eqA !== null && eqA !== undefined
+            ? <Text style={[styles.eq, { fontSize: eqFont }]}>{eqA}</Text>
+            : <View style={[styles.qSlot, { width: qBox, height: qBox }]}><Text style={styles.q}>?</Text></View>}
+          <Text style={[styles.eq, { fontSize: eqFont }]}>+</Text>
+          {eqB !== null && eqB !== undefined
+            ? <Text style={[styles.eq, { fontSize: eqFont }]}>{eqB}</Text>
+            : <View style={[styles.qSlot, { width: qBox, height: qBox }]}><Text style={styles.q}>?</Text></View>}
+          <Text style={[styles.eq, { fontSize: eqFont }]}>=</Text>
+          {finished
+            ? <Pop trigger={`eq${phase}${n}`}><Text style={[styles.eq, styles.eqAnswer, { fontSize: eqFont }]}>{n}</Text></Pop>
+            : <Text style={[styles.eq, styles.eqAnswer, { fontSize: eqFont }]}>{n}</Text>}
+        </View>
+      )}
+
+      {/* subtitle bubble sits in its own row, so it never covers the blocks */}
+      <View style={[styles.bubble, { paddingVertical: 8 * ui, paddingHorizontal: 18 * ui, minHeight: 40 * ui, borderRadius: 24 * ui }]}>
+        <Text style={[styles.bubbleText, { fontSize: Math.max(13, 18 * ui) }]}>{subtitle}</Text>
       </View>
 
-      {/* subtitle bubble sits in its own row, so it never covers the block */}
-      <View style={styles.bubble}><Text style={styles.bubbleText}>{subtitle}</Text></View>
-
-      <View style={styles.stage}>
+      <View style={styles.stage} onLayout={(e) => setStage({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
         {phase === 'count' && <Pop trigger={n}><NumberCharacter n={n} size={bigSize} happy={happy} /></Pop>}
-        {(phase === 'add' || phase === 'merge') && challenge && (
+        {(phase === 'add' || phase === 'combo' || phase === 'merge') && (
           <View style={styles.pair}>
-            <Animated.View style={{ transform: [{ translateX: leftX }] }}>
-              <NumberCharacter n={n} size={pairSize} happy={happy} />
-            </Animated.View>
-            <Animated.View style={{ transform: [{ translateX: rightX }] }}>
-              {phase === 'add'
-                ? <View style={[styles.ghost, { width: pairSize * 0.45, height: pairSize * 0.45 }]} />
-                : <Pop trigger="addend"><NumberCharacter n={challenge.answer} size={pairSize} happy /></Pop>}
-            </Animated.View>
+            <Animated.View style={{ transform: [{ translateX: leftX }] }}>{renderSlot(0)}</Animated.View>
+            <Animated.Text style={[styles.op, { opacity: opFade }]}>+</Animated.Text>
+            <Animated.View style={{ transform: [{ translateX: rightX }] }}>{renderSlot(1)}</Animated.View>
           </View>
         )}
-        {phase === 'done' && <Pop trigger={`done${n}`}><NumberCharacter n={target} size={bigSize} happy /></Pop>}
+        {(phase === 'result' || phase === 'done') && (
+          <Pop trigger={`${phase}${n}`}><NumberCharacter n={n} size={bigSize} happy /></Pop>
+        )}
       </View>
 
       <View style={styles.row}>
-        {phase === 'count' && countChoices.map((c) => <BigButton key={c} label={`${c}`} onPress={() => onCount(c)} />)}
-        {phase === 'add' && addChoices.map((c) => <BigButton key={c} label={`${c}`} onPress={() => onAdd(c)} />)}
+        {phase === 'count' && tiles.map((c) => <BigButton key={c} label={`${c}`} scale={ui} onPress={() => onCount(c)} />)}
+        {(phase === 'add' || phase === 'combo') && tiles.map((c) => (
+          <DragChoice
+            key={c}
+            label={`${c}`}
+            scale={ui}
+            onDragStart={measureZones}
+            onDragMove={(x, y) => setHover(zoneAt(x, y))}
+            onRelease={onTileRelease(c)}
+          />
+        ))}
         {phase === 'done' && (
           <BigButton
             label={n < MAX_NUMBER ? 'Next ➜' : 'Hooray!'}
+            scale={ui}
             color={COLORS.good}
             onPress={() => goTo(n < MAX_NUMBER ? `/play/${n + 1}` : '/world')}
           />
@@ -147,8 +316,17 @@ export default function Play() {
       </View>
 
       <View style={styles.row}>
-        <BigButton label="🔊" color={COLORS.ink} style={styles.small} onPress={() => say(lastKey)} />
-        <BigButton label="Back" color={COLORS.ink} style={styles.small} onPress={() => goTo('/world')} />
+        <BigButton label="🔊" color={COLORS.ink} scale={ui * 0.75} style={small} onPress={() => say(lastKey)} />
+        {canTalk && (
+          <BigButton
+            label={voice.listening ? '👂 …' : voice.denied ? '🎤 ✖' : '🎤'}
+            color={voice.listening ? COLORS.good : COLORS.ink}
+            scale={ui * 0.75}
+            style={small}
+            onPress={onMic}
+          />
+        )}
+        <BigButton label="Back" color={COLORS.ink} scale={ui * 0.75} style={small} onPress={() => goTo('/world')} />
       </View>
 
       {/* circular colour wipe between screens */}
@@ -162,7 +340,7 @@ export default function Play() {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 12, overflow: 'hidden' },
-  eqRow: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  eqRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   eq: { fontSize: 60, fontWeight: '900', color: '#111' },
   eqAnswer: { color: '#D9402A' },
   q: { fontSize: 44, fontWeight: '900', color: '#D9402A' },
@@ -175,10 +353,16 @@ const styles = StyleSheet.create({
     maxWidth: 560, minHeight: 40, justifyContent: 'center',
   },
   bubbleText: { fontSize: 18, fontWeight: '800', color: COLORS.ink, textAlign: 'center' },
-  stage: { flex: 1, alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
-  pair: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
-  ghost: { borderWidth: 3, borderColor: '#D9402A', borderRadius: 14, backgroundColor: 'rgba(255,205,205,0.7)' },
+  stage: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
+  pair: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: GAP },
+  op: { width: OP_W - GAP, fontSize: 44, fontWeight: '900', color: '#111', textAlign: 'center' },
+  ghost: {
+    borderWidth: 3, borderColor: '#D9402A', borderStyle: 'dashed', borderRadius: 14,
+    backgroundColor: 'rgba(255,205,205,0.7)', alignItems: 'center', justifyContent: 'center',
+  },
+  ghostHover: { backgroundColor: 'rgba(120,230,140,0.85)', borderColor: '#2E9E4A', transform: [{ scale: 1.08 }] },
+  ghostText: { fontSize: 16, fontWeight: '800', color: '#D9402A', textAlign: 'center' },
   row: { flexDirection: 'row', gap: 14, flexWrap: 'wrap', justifyContent: 'center', marginTop: 6 },
-  small: { minHeight: 64, minWidth: 80, borderRadius: 22 },
+  small: { minHeight: 64, minWidth: 80, paddingHorizontal: 16, borderRadius: 22 },
   wipe: { position: 'absolute', width: 400, height: 400, borderRadius: 200, alignSelf: 'center', top: '40%', marginTop: -200 },
 });

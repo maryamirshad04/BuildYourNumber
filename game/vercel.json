@@ -1,0 +1,5 @@
+{
+  "buildCommand": "npx expo export --platform web",
+  "outputDirectory": "dist",
+  "rewrites": [{ "source": "/((?!narration/|assets/|_expo/|favicon).*)", "destination": "/index.html" }]
+}
