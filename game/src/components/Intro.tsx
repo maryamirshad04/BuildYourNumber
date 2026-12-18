@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { MarchingNumbers } from './NumberCharacter';
+import { BigButton } from './BigButton';
 import { COLORS } from '../theme';
 import { bling, plink, reveal } from '../services/sfx';
 
@@ -38,7 +39,7 @@ function Drop({ x, delay, speed, height }: { x: number; delay: number; speed: nu
 
 export function Intro({ onReveal, onDone }: { onReveal: () => void; onDone: () => void }) {
   const { width, height } = useWindowDimensions();
-  const [stage, setStage] = useState<'loading' | 'rain' | 'clear'>('loading');
+  const [stage, setStage] = useState<'ready' | 'loading' | 'rain' | 'clear'>('ready');
 
   const progress = useRef(new Animated.Value(0)).current;
   const storm = useRef(new Animated.Value(0)).current; // grey tint + dark clouds
@@ -61,16 +62,22 @@ export function Intro({ onReveal, onDone }: { onReveal: () => void; onDone: () =
     Animated.timing(fade, { toValue: 0, duration: CLEAR_MS, delay: 500, easing: Easing.inOut(Easing.quad), useNativeDriver: true }).start(() => onDone());
   };
 
-  useEffect(() => {
+  // Browsers keep a page silent until the first tap, so the sequence starts from a "Tap to start" button.
+  // That tap unlocks sound for the plinks, the whoosh and the spoken welcome at the end.
+  const start = () => {
+    if (stage !== 'ready') return;
+    setStage('loading');
     Animated.timing(progress, { toValue: 1, duration: LOAD_MS, easing: Easing.inOut(Easing.sin), useNativeDriver: false }).start();
     timers.current.push(setTimeout(() => {
       setStage('rain');
       Animated.timing(storm, { toValue: 1, duration: STORM_IN_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true }).start();
     }, LOAD_MS * STORM_AT));
     timers.current.push(setTimeout(finish, LOAD_MS + RAIN_MS));
+  };
+
+  useEffect(() => {
     const pending = timers.current;
     return () => pending.forEach(clearTimeout);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // soft plinks while it rains
@@ -93,11 +100,18 @@ export function Intro({ onReveal, onDone }: { onReveal: () => void; onDone: () =
     <Animated.View style={[StyleSheet.absoluteFill, styles.layer, { opacity: fade }]}>
       <Pressable style={StyleSheet.absoluteFill} onPress={bling} accessibilityLabel="Loading screen">
         {/* the real number characters, marching on the grass of the real scene */}
-        <MarchingNumbers width={width} height={height * 0.5} feetY={height * 0.935} />
+        <MarchingNumbers width={width} height={height * 0.6} feetY={height * 0.935} />
 
         {/* title and loading bar sit on the cream stage */}
-        <View style={[styles.top, { top: height * 0.2 }]} pointerEvents="none">
-          <Text style={[styles.title, { fontSize: Math.min(48, width / 12) }]}>Build Your Number</Text>
+        {stage === 'ready' && (
+          <View style={[styles.top, { top: height * 0.1 }]}>
+            <Text style={[styles.title, { fontSize: Math.min(48, width / 12) }]}>Build Your Number</Text>
+            <BigButton label="Tap to start" scale={ui * 0.8} onPress={start} />
+            <Text style={[styles.hint, { fontSize: 14 * ui }]}>Turn your sound on for the full story</Text>
+          </View>
+        )}
+        <View style={[styles.top, { top: height * 0.1, opacity: stage === 'ready' ? 0 : 1 }]} pointerEvents="none">
+          {stage !== 'ready' && <Text style={[styles.title, { fontSize: Math.min(48, width / 12) }]}>Build Your Number</Text>}
           <View style={[styles.barWrap, { width: Math.min(width * 0.8, 560), height: 52 * ui }]}>
             <View style={[styles.track, { height: 52 * ui, borderRadius: 26 * ui }]}>
               <Animated.View style={[styles.fill, { width: barW, borderRadius: 22 * ui }]}>
