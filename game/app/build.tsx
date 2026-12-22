@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Animated, Easing, Pressable, Text, View, StyleSheet, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
-import { NumberCharacter, frameOf } from '../src/components/NumberCharacter';
+import { NumberCharacter, frameOf, standMetrics } from '../src/components/NumberCharacter';
 import { BigButton } from '../src/components/BigButton';
 import { HelpButton } from '../src/components/HelpButton';
 import { merge, tada } from '../src/services/sfx';
@@ -38,11 +38,15 @@ export default function Build() {
 
   const [stage, setStage] = useState({ w: width, h: height * 0.35 }); // the space actually left for the blocks
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-  const size = clamp(Math.min(stage.h, (stage.w - 60) / 2), 60, 300);
-  const bigSize = clamp(Math.min(stage.h, stage.w * 0.9), 60, 440);
+  // tall canvases: as wide as the width allows and as tall as the free height allows, so numbers fill the space
+  const size = clamp((stage.w - 30) / 2, 60, 400);
+  const boxH = clamp(stage.h, 60, 560);
+  const bigSize = clamp(stage.w * 0.9, 60, 520);
+  const pairFrame = frameOf(a, b);
+  const stand = standMetrics(pairFrame, size, boxH);
   // everything else scales smoothly with the window; the 9 number chips always fit on one row
   const ui = clamp(Math.min(height / 640, width / 520), 0.42, 1);
-  const chip = clamp((width - 24 - 8 * 6) / 9, 24, 46);
+  const chip = clamp((width - 24 - 8 * 6) / 9, 18, 46);
 
   const reset = () => { setMade(false); slide.setValue(0); };
 
@@ -66,7 +70,7 @@ export default function Build() {
   const right = slide.interpolate({ inputRange: [0, 1], outputRange: [0, -shift] });
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, width < 640 && { paddingTop: 14 }]}>
       <HelpButton
         title="How to build"
         lines={[
@@ -82,12 +86,14 @@ export default function Build() {
       <View style={styles.stage} onLayout={(e) => setStage({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
         {!made ? (
           <View style={styles.pair}>
-            <Animated.View style={{ transform: [{ translateX: left }] }}><NumberCharacter n={a} size={size} frame={frameOf(a, b)} /></Animated.View>
-            <Text style={styles.op}>+</Text>
-            <Animated.View style={{ transform: [{ translateX: right }] }}><NumberCharacter n={b} size={size} frame={frameOf(a, b)} /></Animated.View>
+            <Animated.View style={{ transform: [{ translateX: left }] }}><NumberCharacter n={a} size={size} boxH={boxH} frame={frameOf(a, b)} /></Animated.View>
+            <View style={{ height: boxH, justifyContent: 'flex-end', paddingBottom: stand.groundPx + stand.unit * pairFrame.rows * 0.5 - 24 }}>
+              <Text style={styles.op}>+</Text>
+            </View>
+            <Animated.View style={{ transform: [{ translateX: right }] }}><NumberCharacter n={b} size={size} boxH={boxH} frame={frameOf(a, b)} /></Animated.View>
           </View>
         ) : (
-          <Pop trigger={`${a}+${b}`}><NumberCharacter n={a + b} size={bigSize} happy /></Pop>
+          <Pop trigger={`${a}+${b}`}><NumberCharacter n={a + b} size={bigSize} boxH={boxH} happy /></Pop>
         )}
       </View>
 
@@ -113,9 +119,9 @@ export default function Build() {
 const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 12 },
   title: { fontSize: 32, fontWeight: '900', color: COLORS.ink },
-  stage: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
-  pair: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  op: { fontSize: 48, fontWeight: '900', color: '#111' },
+  stage: { flex: 1, minHeight: 0, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
+  pair: { flexDirection: 'row', alignItems: 'center', gap: 0 },
+  op: { width: 30, textAlign: 'center', fontSize: 38, fontWeight: '900', color: '#111' },
   eq: { fontSize: 40, fontWeight: '900', color: '#111', marginVertical: 4 },
   rowLabel: { fontSize: 15, fontWeight: '800', color: COLORS.ink, marginTop: 4 },
   chips: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 },

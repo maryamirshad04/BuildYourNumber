@@ -1,6 +1,19 @@
 import React from 'react';
 import { View, StyleSheet, useWindowDimensions } from 'react-native';
-import Svg, { Circle, Ellipse, G, Path, Polygon, Rect } from 'react-native-svg';
+import Svg, { Circle, Ellipse, G, Path, Rect } from 'react-native-svg';
+
+// [x as a fraction of width, y (fraction of height; negative = fraction of the grass band), colour, size 0-1]
+const FLOWERS: [number, number, string, number][] = [
+  [0.2, 0.72, '#FF7FB0', 0.6], [0.24, 0.8, '#FFFFFF', 0.4], [0.17, 0.86, '#FFD23C', 0.7], [0.3, -0.3, '#FF7FB0', 0.8],
+  [0.36, -0.6, '#6EC1FF', 0.5], [0.42, -0.25, '#FFD23C', 0.6], [0.5, -0.7, '#FF8A5C', 0.5], [0.58, -0.3, '#FFFFFF', 0.7],
+  [0.64, -0.65, '#FF7FB0', 0.6], [0.7, -0.25, '#6EC1FF', 0.8], [0.76, -0.55, '#FFD23C', 0.5], [0.83, 0.84, '#FF7FB0', 0.7],
+  [0.8, 0.74, '#FFFFFF', 0.5], [0.26, -0.8, '#FFD23C', 0.5], [0.46, -0.45, '#6EC1FF', 0.4], [0.88, 0.9, '#FF8A5C', 0.6],
+  [0.14, -0.4, '#FFFFFF', 0.6], [0.22, 0.64, '#FFD23C', 0.4], [0.82, 0.66, '#6EC1FF', 0.5], [0.54, -0.2, '#FF8A5C', 0.6],
+];
+const BUTTERFLIES: [number, number, string][] = [[0.28, 0.46, '#FF8FC0'], [0.72, 0.4, '#7FC4FF'], [0.62, 0.68, '#FFC24A']];
+const SPARKLES: [number, number, number][] = [
+  [0.3, 0.3, 0.8], [0.7, 0.27, 0.5], [0.5, 0.2, 0.6], [0.35, 0.58, 0.4], [0.66, 0.55, 0.9], [0.45, 0.42, 0.5], [0.57, 0.36, 0.7],
+];
 
 /** Storybook scene drawn to the real screen size: teal sky, rainbow arch, cream stage, trees, grass. */
 export function Scene({ children }: { children: React.ReactNode }) {
@@ -44,18 +57,45 @@ export function Scene({ children }: { children: React.ReactNode }) {
         ))}
         {tree(1)}
         {tree(-1)}
-        {/* little tower and party cones tucked by the trees */}
-        <G transform={`translate(${W * 0.2} ${floorY - 74 * u}) scale(${u})`}>
-          <Rect width="56" height="74" rx="8" fill="#F4B63A" />
-          <Polygon points="-8,2 28,-64 64,2" fill="#3AA8E0" />
-          <Ellipse cx="28" cy="46" rx="14" ry="18" fill="#5A2E12" />
-        </G>
-        <G transform={`translate(${W * 0.74} ${floorY}) scale(${u})`}>
-          <Ellipse cx="0" cy="-20" rx="34" ry="24" fill="#E8564A" />
-          <Ellipse cx="42" cy="-16" rx="26" ry="20" fill="#F28C28" />
-          <Polygon points="-60,0 -34,-70 -8,0" fill="#F9C23C" />
-          <Polygon points="60,0 82,-60 104,0" fill="#3AA8E0" />
-        </G>
+        {/* meadow: soft rolling hills, bushes at the tree roots, flowers, butterflies and floating sparkles, so the stage never feels empty */}
+        <Ellipse cx={cx - rx * 0.45} cy={floorY + 6 * u} rx={rx * 0.55} ry={70 * u} fill="#A6DB7B" opacity={0.85} />
+        <Ellipse cx={cx + rx * 0.5} cy={floorY + 10 * u} rx={rx * 0.5} ry={60 * u} fill="#9AD36F" opacity={0.85} />
+        {[1, -1].map((s) => {
+          const bx = s === 1 ? 118 * u : W - 118 * u; // just inside each tree trunk
+          return (
+            <G key={`bush${s}`}>
+              <Circle cx={bx + s * 6 * u} cy={floorY - 6 * u} r={26 * u} fill="#3F9A45" />
+              <Circle cx={bx + s * 34 * u} cy={floorY} r={20 * u} fill="#52B055" />
+              <Circle cx={bx - s * 10 * u} cy={floorY + 2 * u} r={18 * u} fill="#357F3A" />
+            </G>
+          );
+        })}
+        {FLOWERS.map(([fx, fy, c, k], i) => {
+          const x = fx * W;
+          const y = fy < 0 ? floorY + (-fy) * (H - floorY) : fy * H; // negative = a fraction of the grass band
+          const r = (5 + k * 3) * u;
+          return (
+            <G key={`f${i}`}>
+              <Path d={`M${x} ${y} l0 ${r * 1.8}`} stroke="#3F8A2B" strokeWidth={1.6 * u} />
+              {[0, 72, 144, 216, 288].map((a) => (
+                <Circle key={a} cx={x + Math.cos((a * Math.PI) / 180) * r * 0.75} cy={y + Math.sin((a * Math.PI) / 180) * r * 0.75} r={r * 0.5} fill={c} />
+              ))}
+              <Circle cx={x} cy={y} r={r * 0.4} fill="#FFE27A" />
+            </G>
+          );
+        })}
+        {BUTTERFLIES.map(([fx, fy, c], i) => (
+          <G key={`b${i}`} transform={`translate(${W * fx} ${H * fy}) scale(${u}) rotate(${i % 2 ? -18 : 14})`}>
+            <Ellipse cx="-8" cy="-4" rx="9" ry="6" fill={c} />
+            <Ellipse cx="8" cy="-4" rx="9" ry="6" fill={c} />
+            <Ellipse cx="-6" cy="6" rx="6" ry="4.5" fill={c} opacity={0.85} />
+            <Ellipse cx="6" cy="6" rx="6" ry="4.5" fill={c} opacity={0.85} />
+            <Rect x="-1.2" y="-8" width="2.4" height="18" rx="1.2" fill="#4A2A6A" />
+          </G>
+        ))}
+        {SPARKLES.map(([fx, fy, k], i) => (
+          <Circle key={`s${i}`} cx={W * fx} cy={H * fy} r={(2 + k * 2) * u} fill="#FFF6C8" opacity={0.75} />
+        ))}
       </Svg>
       <View style={styles.content}>{children}</View>
     </View>
