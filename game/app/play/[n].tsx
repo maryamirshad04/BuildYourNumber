@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, Text, View, StyleSheet, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { NumberCharacter, frameOf } from '../../src/components/NumberCharacter';
+import { NumberCharacter, frameOf, groundFraction, standMetrics } from '../../src/components/NumberCharacter';
 import { BigButton } from '../../src/components/BigButton';
 import { Pop } from '../../src/components/Pop';
 import { DragChoice } from '../../src/components/DragChoice';
@@ -24,8 +24,8 @@ import { COLORS, NUMBER_COLORS } from '../../src/theme';
 type Phase = 'count' | 'add' | 'combo' | 'merge' | 'result' | 'done';
 type Slots = (number | null)[];
 
-const GAP = 12; // between a block slot and the "+"
-const OP_W = 44;
+const GAP = 0; // blocks sit right next to the "+"
+const OP_W = 30;
 
 export default function Play() {
   const router = useRouter();
@@ -52,19 +52,31 @@ export default function Play() {
   const comboTiles = useMemo(() => (pair ? comboChoices(n, pair) : []), [n, pair]);
 
   // One scale for every block on this screen, so a 1 beside a 4 really is smaller and feet line up.
-  const frame = useMemo(() => frameOf(n), [n]);
+  // The frame covers EVERY number that can appear here (1..n): the widest one (4, 6, 9) sets the width, the tallest sets the height.
+  // With only n, a wide part such as the 4 got a different camera than the 1 and stood on a different line.
+  const frame = useMemo(() => frameOf(...Array.from({ length: n }, (_, i) => i + 1)), [n]);
 
   // ---- sizes come from the space that is actually free, not from the window ----
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
   // never larger than the free space (a minimum size would push blocks under the caption or the buttons)
-  const bigSize = clamp(Math.min(stage.h, stage.w * 0.92), 60, 640);
-  const slotSize = clamp(Math.min(stage.h, (stage.w - OP_W - GAP * 2) / 2), 60, 520);
+  // canvases are as wide as the width allows and as TALL as the free height allows (not squares), so on a tall phone
+  // a 5 or a 9 fills the space instead of sitting tiny in the middle
+  const bigW = clamp(stage.w * 0.92, 60, 760);
+  const bigH = clamp(stage.h, 60, 760);
+  const slotSize = clamp((stage.w - OP_W - GAP * 2) / 2, 60, 520); // width of one slot
+  const slotH = clamp(stage.h, 60, 760);
+  const stand = standMetrics(frame, slotSize, slotH);
+  const ghostSz = Math.min(slotSize * 0.8, slotH * 0.4);
+  // the "+" rides at the middle height of whatever stands beside it: a drop box, or a block's body (rows tall)
+  const plusRise = Math.max(...[0, 1].map((i) => (slots[i] === null || slots[i] === undefined ? ghostSz / 2 : (stand.unit * frameOf(slots[i] as number).rows) / 2)));
   // equation text scales smoothly with the window height (about 8%), no breakpoints
-  const eqFont = clamp(height * 0.08, 28, 72);
+  const eqFont = clamp(Math.min(height * 0.08, width * 0.1), 24, 72); // also fits the plate (5 items) on a narrow phone
   const small = { paddingHorizontal: 16 } as const; // the 🔊 🎤 Back row: tighter than the answer tiles
   // controls and caption shrink smoothly on small windows (full size from about 640 px tall), so blocks keep room
   const ui = clamp(Math.min(height / 640, width / 520), 0.42, 1);
   const qBox = Math.round(eqFont * 1.27);
+  // on narrow screens the equation is as wide as the screen, so it starts below the round help button instead of under it
+  const helpRoom = width < 640 ? 58 : 14;
 
   const slide = useRef(new Animated.Value(0)).current; // 0 apart, 1 together
   const wipe = useRef(new Animated.Value(1)).current; // 1 = screen covered, 0 = revealed
@@ -226,19 +238,22 @@ export default function Play() {
     const canClear = phase === 'combo' && v !== null;
     if (v === null) {
       return (
-        <View
-          ref={(r) => { slotRefs.current[i] = r; }}
-          collapsable={false}
-          onLayout={measureZones}
-          style={[styles.ghost, hover === i && styles.ghostHover, { width: slotSize * 0.62, height: slotSize * 0.62 }]}
-        >
-          <Text style={styles.ghostText}>drop{'\n'}here</Text>
+        // same square as a character, with the box standing on the same ground line as the feet
+        <View style={{ width: slotSize, height: slotH, alignItems: 'center', justifyContent: 'flex-end', paddingBottom: slotH * groundFraction(frame, slotSize / slotH) }}>
+          <View
+            ref={(r) => { slotRefs.current[i] = r; }}
+            collapsable={false}
+            onLayout={measureZones}
+            style={[styles.ghost, hover === i && styles.ghostHover, { width: ghostSz, height: ghostSz }]}
+          >
+            <Text style={[styles.ghostText, { fontSize: clamp(slotSize * 0.09, 11, 18) }]}>drop{'\n'}here</Text>
+          </View>
         </View>
       );
     }
     return (
       <Pressable disabled={!canClear} onPress={() => clearSlot(i)} accessibilityLabel={`${v}, tap to remove`}>
-        <Pop trigger={`${i}-${v}`}><NumberCharacter n={v} size={slotSize} happy={happy} frame={frame} /></Pop>
+        <Pop trigger={`${i}-${v}`} origin="50% 88%"><NumberCharacter n={v} size={slotSize} boxH={slotH} happy={happy} frame={frame} /></Pop>
       </Pressable>
     );
   };
@@ -247,7 +262,7 @@ export default function Play() {
     phase === 'count' ? countChoices : phase === 'add' ? addChoices : phase === 'combo' ? comboTiles : [];
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, { paddingTop: helpRoom }]}>
       <HelpButton
         title="How to play"
         lines={[
@@ -259,18 +274,21 @@ export default function Play() {
       />
       {/* equation in big friendly numerals */}
       {showEq && (
-        <View style={[styles.eqRow, { minHeight: qBox }]}>
+        // a white plate keeps every number readable over the trees; the target number sits in a solid badge so it is never missed
+        <View style={[styles.eqPlate, { minHeight: qBox, paddingHorizontal: eqFont * 0.3, paddingVertical: eqFont * 0.1, gap: eqFont * 0.2, borderRadius: eqFont * 0.5 }]}>
           {eqA !== null && eqA !== undefined
             ? <Text style={[styles.eq, { fontSize: eqFont }]}>{eqA}</Text>
-            : <View style={[styles.qSlot, { width: qBox, height: qBox }]}><Text style={styles.q}>?</Text></View>}
+            : <View style={[styles.qSlot, { width: qBox, height: qBox }]}><Text style={[styles.q, { fontSize: eqFont * 0.75 }]}>?</Text></View>}
           <Text style={[styles.eq, { fontSize: eqFont }]}>+</Text>
           {eqB !== null && eqB !== undefined
             ? <Text style={[styles.eq, { fontSize: eqFont }]}>{eqB}</Text>
-            : <View style={[styles.qSlot, { width: qBox, height: qBox }]}><Text style={styles.q}>?</Text></View>}
+            : <View style={[styles.qSlot, { width: qBox, height: qBox }]}><Text style={[styles.q, { fontSize: eqFont * 0.75 }]}>?</Text></View>}
           <Text style={[styles.eq, { fontSize: eqFont }]}>=</Text>
-          {finished
-            ? <Pop trigger={`eq${phase}${n}`}><Text style={[styles.eq, styles.eqAnswer, { fontSize: eqFont }]}>{n}</Text></Pop>
-            : <Text style={[styles.eq, styles.eqAnswer, { fontSize: eqFont }]}>{n}</Text>}
+          <Pop trigger={finished ? `eq${phase}${n}` : `eq${n}`}>
+            <View style={[styles.answerBadge, { minWidth: qBox, height: qBox, borderRadius: qBox * 0.3 }]}>
+              <Text style={[styles.eq, styles.eqAnswer, { fontSize: eqFont }]}>{n}</Text>
+            </View>
+          </Pop>
         </View>
       )}
 
@@ -280,16 +298,19 @@ export default function Play() {
       </View>
 
       <View style={styles.stage} onLayout={(e) => setStage({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
-        {phase === 'count' && <Pop trigger={n}><NumberCharacter n={n} size={bigSize} happy={happy} /></Pop>}
+        {phase === 'count' && <Pop trigger={n}><NumberCharacter n={n} size={bigW} boxH={bigH} happy={happy} /></Pop>}
         {(phase === 'add' || phase === 'combo' || phase === 'merge') && (
           <View style={styles.pair}>
             <Animated.View style={{ transform: [{ translateX: leftX }] }}>{renderSlot(0)}</Animated.View>
-            <Animated.Text style={[styles.op, { opacity: opFade }]}>+</Animated.Text>
+            {/* the + sits at the middle height of the tallest block, on the same standing line as every character */}
+            <Animated.View style={{ opacity: opFade, height: slotH, justifyContent: 'flex-end', paddingBottom: stand.groundPx + plusRise - 22 }}>
+              <Text style={styles.op}>+</Text>
+            </Animated.View>
             <Animated.View style={{ transform: [{ translateX: rightX }] }}>{renderSlot(1)}</Animated.View>
           </View>
         )}
         {(phase === 'result' || phase === 'done') && (
-          <Pop trigger={`${phase}${n}`}><NumberCharacter n={n} size={bigSize} happy /></Pop>
+          <Pop trigger={`${phase}${n}`}><NumberCharacter n={n} size={bigW} boxH={bigH} happy /></Pop>
         )}
       </View>
 
@@ -340,9 +361,10 @@ export default function Play() {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 12, overflow: 'hidden' },
-  eqRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  eqPlate: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.94)', borderWidth: 3, borderColor: '#F9C23C' },
   eq: { fontSize: 60, fontWeight: '900', color: '#111' },
-  eqAnswer: { color: '#D9402A' },
+  eqAnswer: { color: '#fff' },
+  answerBadge: { backgroundColor: '#D9402A', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, borderBottomWidth: 4, borderBottomColor: 'rgba(0,0,0,0.25)' },
   q: { fontSize: 44, fontWeight: '900', color: '#D9402A' },
   qSlot: {
     width: 76, height: 76, borderRadius: 14, borderWidth: 3, borderColor: '#D9402A',
@@ -353,9 +375,9 @@ const styles = StyleSheet.create({
     maxWidth: 560, minHeight: 40, justifyContent: 'center',
   },
   bubbleText: { fontSize: 18, fontWeight: '800', color: COLORS.ink, textAlign: 'center' },
-  stage: { flex: 1, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
+  stage: { flex: 1, minHeight: 0, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
   pair: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: GAP },
-  op: { width: OP_W - GAP, fontSize: 44, fontWeight: '900', color: '#111', textAlign: 'center' },
+  op: { width: OP_W - GAP, fontSize: 38, fontWeight: '900', color: '#111', textAlign: 'center' },
   ghost: {
     borderWidth: 3, borderColor: '#D9402A', borderStyle: 'dashed', borderRadius: 14,
     backgroundColor: 'rgba(255,205,205,0.7)', alignItems: 'center', justifyContent: 'center',
